@@ -18,6 +18,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
 # ---------------------------------------------------------
 # 2. 비밀번호 인증 (과제 요구사항: "kmis")
 # ---------------------------------------------------------
@@ -111,6 +112,12 @@ def format_money(usd: float, fx_rate: int, show_krw: bool) -> str:
     return f"${usd:,.0f}"
 
 
+def format_delta_usd(val: float) -> str:
+    if abs(val) < 0.5:
+        return "$0"
+    return f"${val:+,.0f}"
+
+
 # ---------------------------------------------------------
 # 4. AI 가치평가 모델 학습 (RandomForest + 예측 신뢰구간)
 # ---------------------------------------------------------
@@ -168,18 +175,18 @@ def explain_local_waterfall(
     5개 핵심 비즈니스 요인별 기여도로 분해 (순차 치환 방식 -> 합계 100% 일치)
     """
     groups = [
-        ("입지 (위도·경도·인근시세)", ["lat", "long", "sqft_living15"]),
-        ("면적·구조 (평수·방·층수)", ["sqft_living", "sqft_lot", "bedrooms", "bathrooms", "floors", "living_ratio"]),
-        ("건축품질·관리상태", ["grade", "condition"]),
-        ("조망·워터프론트", ["waterfront", "view"]),
-        ("연식·리모델링", ["house_age", "is_renovated"]),
+        ("입지<br>(위경도·시세)", ["lat", "long", "sqft_living15"]),
+        ("면적·<br>구조", ["sqft_living", "sqft_lot", "bedrooms", "bathrooms", "floors", "living_ratio"]),
+        ("품질·<br>상태", ["grade", "condition"]),
+        ("조망·<br>수변", ["waterfront", "view"]),
+        ("연식·<br>리모델링", ["house_age", "is_renovated"]),
     ]
 
     cur = base_row.copy()
     base_price = float(model.predict(pd.DataFrame([cur])[FEATURE_COLS])[0])
     prev_price = base_price
 
-    names = ["시장 기준가(중앙값)"]
+    names = ["시장<br>기준가"]
     values = [base_price]
     measures = ["absolute"]
 
@@ -192,7 +199,7 @@ def explain_local_waterfall(
         measures.append("relative")
         prev_price = new_price
 
-    names.append("AI 최종 적정가")
+    names.append("AI 최종<br>적정가")
     values.append(prev_price)
     measures.append("total")
     return names, values, measures
@@ -277,7 +284,6 @@ tab1, tab2, tab3, tab4 = st.tabs([
 with tab1:
     st.subheader("매물 조건 입력 및 적정가치(Fair Value) 진단")
 
-    # 지역 선택을 위한 우편번호별 대표 위경도/평균면적 매핑
     zip_summary = (
         df.groupby("zipcode")[["lat", "long", "sqft_living15", "price"]]
         .median()
@@ -313,12 +319,12 @@ with tab1:
             bathrooms_in = st.select_slider(
                 "욕실 수", options=[1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0], value=2.5
             )
-            grade_in = st.slider("건축 품질등급 (1~13, 평균 7~8)", 3, 13, 8)
-            condition_in = st.slider("건물 관리상태 (1~5)", 1, 5, 3)
+            grade_in = st.slider("건축 품질등급 (3-13, 평균 7-8)", 3, 13, 8)
+            condition_in = st.slider("건물 관리상태 (1-5)", 1, 5, 3)
 
         col_c, col_d = st.columns(2)
         with col_c:
-            view_in = st.slider("전망 등급 (0~4)", 0, 4, 0)
+            view_in = st.slider("전망 등급 (0-4)", 0, 4, 0)
             waterfront_in = st.checkbox("수변(워터프론트) 조망 있음", value=False)
         with col_d:
             renovated_in = st.checkbox("리모델링 이력 있음", value=False)
@@ -391,14 +397,29 @@ with tab1:
         base_row = df[FEATURE_COLS].median()
         w_names, w_vals, w_measures = explain_local_waterfall(model, base_row, pd.Series(user_dict))
 
+        # 누적 최대값을 계산해 상단 라벨 잘림 방지
+        cum_levels = [w_vals[0]]
+        running = w_vals[0]
+        for v, m in zip(w_vals[1:], w_measures[1:]):
+            if m == "relative":
+                running += v
+                cum_levels.append(running)
+            else:
+                cum_levels.append(v)
+        y_top = max(cum_levels) * 1.18
+
         fig_wf = go.Figure(
             go.Waterfall(
                 orientation="v",
                 measure=w_measures,
                 x=w_names,
                 y=w_vals,
-                text=[f"${v:+,.0f}" if m == "relative" else f"${v:,.0f}" for v, m in zip(w_vals, w_measures)],
+                text=[
+                    format_delta_usd(v) if m == "relative" else f"${v:,.0f}"
+                    for v, m in zip(w_vals, w_measures)
+                ],
                 textposition="outside",
+                cliponaxis=False,
                 increasing={"marker": {"color": "#2E86AB"}},
                 decreasing={"marker": {"color": "#E05A47"}},
                 totals={"marker": {"color": "#1B3B6F"}},
@@ -407,8 +428,10 @@ with tab1:
         fig_wf.update_layout(
             title="🔍 설명 가능한 AI(XAI): 이 매물의 적정가 형성 요인 분해",
             yaxis_title="가격 (USD)",
-            height=420,
-            margin=dict(t=55, b=20, l=20, r=20),
+            yaxis=dict(range=[0, y_top]),
+            xaxis=dict(tickangle=0, tickfont=dict(size=11)),
+            height=440,
+            margin=dict(t=60, b=30, l=20, r=20),
             showlegend=False,
         )
         st.plotly_chart(fig_wf, use_container_width=True)
@@ -451,18 +474,26 @@ with tab2:
         r2.metric("예상 가치 상승분", f"${value_gain:+,.0f}")
         r3.metric("순수익 / ROI", f"${net_profit:+,.0f}", delta=f"ROI {roi_pct:+.1f}%")
 
+        reno_vals = [base_pred, after_pred, base_pred + reno_cost]
         fig_reno = go.Figure(
             data=[
-                go.Bar(name="리모델링 전", x=["매물 가치"], y=[base_pred], marker_color="#94A3B8"),
-                go.Bar(name="리모델링 후", x=["매물 가치"], y=[after_pred], marker_color="#2563EB"),
-                go.Bar(name="매입가+공사비", x=["매물 가치"], y=[base_pred + reno_cost], marker_color="#F59E0B"),
+                go.Bar(
+                    x=["리모델링 전", "리모델링 후", "매입가+공사비"],
+                    y=reno_vals,
+                    marker_color=["#94A3B8", "#2563EB", "#F59E0B"],
+                    text=[f"${v:,.0f}" for v in reno_vals],
+                    textposition="outside",
+                    cliponaxis=False,
+                )
             ]
         )
         fig_reno.update_layout(
             title="리모델링 전·후 가치 및 총투입비용 비교",
-            barmode="group",
-            height=330,
+            height=340,
             yaxis_title="USD",
+            yaxis=dict(range=[0, max(reno_vals) * 1.18]),
+            xaxis=dict(tickangle=0),
+            showlegend=False,
         )
         st.plotly_chart(fig_reno, use_container_width=True)
 
@@ -510,18 +541,29 @@ with tab2:
         fm2.metric("월 원리금 상환액", f"${monthly_payment:,.0f}/월")
         fm3.metric("순임대수익률 (Cap Rate)", f"{cap_rate:.2f}%", delta=f"CoC {coc_return:+.1f}%")
 
+        fin_vals = [monthly_rent * 0.78, monthly_payment, monthly_cashflow]
         fig_fin = go.Figure(
             data=[
                 go.Bar(
-                    x=["월 순임대수입(NOI)", "월 원리금 상환", "월 순현금흐름"],
-                    y=[monthly_rent * 0.78, monthly_payment, monthly_cashflow],
+                    x=["월 순임대수입<br>(NOI)", "월 원리금<br>상환액", "월 순현금흐름<br>(Cash Flow)"],
+                    y=fin_vals,
                     marker_color=["#10B981", "#EF4444", "#3B82F6" if monthly_cashflow >= 0 else "#DC2626"],
                     text=[f"${monthly_rent*0.78:,.0f}", f"${monthly_payment:,.0f}", f"${monthly_cashflow:+,.0f}"],
                     textposition="outside",
+                    cliponaxis=False,
                 )
             ]
         )
-        fig_fin.update_layout(title="월간 현금흐름(Cash Flow) 구조", height=330, yaxis_title="USD / 월")
+        y_min_fin = min(0, min(fin_vals) * 1.25)
+        y_max_fin = max(fin_vals) * 1.22
+        fig_fin.update_layout(
+            title="월간 현금흐름(Cash Flow) 구조",
+            height=340,
+            yaxis_title="USD / 월",
+            yaxis=dict(range=[y_min_fin, y_max_fin]),
+            xaxis=dict(tickangle=0),
+            showlegend=False,
+        )
         st.plotly_chart(fig_fin, use_container_width=True)
 
 
@@ -557,15 +599,20 @@ with tab3:
         st.warning("조건에 맞는 매물이 없습니다. 예산이나 저평가율 기준을 완화해 보세요.")
     else:
         map_sample = filtered.head(400)
-        fig_map = px.scatter_mapbox(
+        fig_map = px.scatter_map(
             map_sample,
             lat="lat",
             lon="long",
             color="discount_pct",
             size="sqft_living",
             color_continuous_scale="Tealgrn",
+            center={
+                "lat": float(map_sample["lat"].mean()),
+                "lon": float(map_sample["long"].mean()),
+            },
             zoom=9.5,
             height=460,
+            map_style="carto-positron",
             hover_data={
                 "zipcode": True,
                 "price": ":$,.0f",
@@ -584,7 +631,6 @@ with tab3:
             },
         )
         fig_map.update_layout(
-            mapbox_style="carto-positron",
             margin=dict(t=10, b=10, l=10, r=10),
         )
         st.plotly_chart(fig_map, use_container_width=True)
@@ -634,7 +680,13 @@ with tab4:
             color="중요도",
             color_continuous_scale="Blues",
         )
-        fig_imp.update_layout(height=450, showlegend=False, coloraxis_showscale=False)
+        fig_imp.update_traces(textposition="outside", cliponaxis=False)
+        fig_imp.update_layout(
+            height=460,
+            showlegend=False,
+            coloraxis_showscale=False,
+            xaxis=dict(range=[0, imp_df["중요도"].max() * 1.18], tickangle=0),
+        )
         st.plotly_chart(fig_imp, use_container_width=True)
 
     # 실제가 vs 예측가 산점도
@@ -653,28 +705,36 @@ with tab4:
             type="line", x0=0, y0=0, x1=max_axis, y1=max_axis,
             line=dict(color="red", dash="dash"),
         )
-        fig_sc.update_xaxes(range=[0, max_axis])
+        fig_sc.update_xaxes(range=[0, max_axis], tickangle=0)
         fig_sc.update_yaxes(range=[0, max_axis])
-        fig_sc.update_layout(height=450)
+        fig_sc.update_layout(height=460)
         st.plotly_chart(fig_sc, use_container_width=True)
 
-    # 지역(Zipcode)별 평당 가격 TOP 15
+    # 지역(Zipcode)별 중위 매매가 TOP 15 (가로 막대형으로 글자 겹침/기울어짐 방지)
     st.markdown("##### 🏙️ 지역(Zipcode)별 중위 매매가 TOP 15")
     top_zip = (
         df.groupby("zipcode", as_index=False)["price"]
         .median()
         .sort_values("price", ascending=False)
         .head(15)
+        .sort_values("price", ascending=True)
     )
     top_zip["zipcode"] = top_zip["zipcode"].astype(str)
     fig_zip = px.bar(
         top_zip,
-        x="zipcode",
-        y="price",
+        x="price",
+        y="zipcode",
+        orientation="h",
         text=top_zip["price"].map(lambda x: f"${x/1e6:.2f}M"),
         labels={"zipcode": "지역 코드 (Zipcode)", "price": "중위 매매가 (USD)"},
         color="price",
         color_continuous_scale="Viridis",
     )
-    fig_zip.update_layout(height=360, coloraxis_showscale=False)
+    fig_zip.update_traces(textposition="outside", cliponaxis=False)
+    fig_zip.update_layout(
+        height=460,
+        coloraxis_showscale=False,
+        xaxis=dict(range=[0, top_zip["price"].max() * 1.15], tickangle=0),
+        yaxis=dict(type="category"),
+    )
     st.plotly_chart(fig_zip, use_container_width=True)
