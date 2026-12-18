@@ -41,7 +41,7 @@ def inject_custom_css():
 
         .block-container {
             max-width: 1120px;
-            padding-top: 1.8rem;
+            padding-top: 4rem;
             padding-bottom: 3rem;
         }
 
